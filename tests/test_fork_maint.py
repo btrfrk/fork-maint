@@ -237,6 +237,12 @@ class PushTest(unittest.TestCase):
                                ["c: not set: repo"]),
             (False, "FAILED c: not set: repo; a: build failed"))
 
+    def test_failure_names_the_command(self):
+        with self.assertRaisesRegex(fm.ForkError, "^`false ` failed"):
+            fm.run(["false"])
+        with self.assertRaisesRegex(fm.ForkError, "^`fdroid update` failed"):
+            fm.run(["false", "x"], name="fdroid update")
+
     def test_down_only_when_blocked(self):
         self.assertEqual(fm.push_result("blocked", ["demo: rebase failed"]),
                          (False, "blocked: demo: rebase failed"))

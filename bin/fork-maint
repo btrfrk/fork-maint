@@ -157,8 +157,11 @@ def expand(value):
     return value
 
 
-def run(argv, *, cwd=None, log=None, check=True, env=None, input=None):
-    """Run a command, appending its output to `log` when given."""
+def run(argv, *, cwd=None, log=None, check=True, env=None, input=None, name=None):
+    """Run a command, appending its output to `log` when given.
+
+    A failure names the command by `name`, or by its first two words.
+    """
     if log is not None:
         with open(log, "a") as fh:
             fh.write(f"\n$ {' '.join(str(a) for a in argv)}\n")
@@ -172,7 +175,8 @@ def run(argv, *, cwd=None, log=None, check=True, env=None, input=None):
         )
     if check and proc.returncode != 0:
         where = f", see {log.name}" if log is not None else f": {proc.stderr.strip()}"
-        raise ForkError(f"`{argv[0]} {argv[1] if len(argv) > 1 else ''}` failed{where}")
+        name = name or f"{argv[0]} {argv[1] if len(argv) > 1 else ''}"
+        raise ForkError(f"`{name}` failed{where}")
     return proc
 
 
@@ -608,33 +612,38 @@ class Fork:
         )
         self.note(f"pushed {remote}/{self.branch}")
 
-    def tool(self, name):
-        """Argv prefix for an SDK build tool on the host (apksigner, aapt2).
+    def tool(self, tool, args, **kwargs):
+        """Run an SDK build tool on the host (apksigner, aapt2).
 
         The devShell sets ANDROID_HOME but does not put build-tools on PATH.
         """
-        return self.devshell(["sh", "-c", f'exec "$ANDROID_HOME"/build-tools/*/{name} "$@"', name])
+        argv = ["sh", "-c", f'exec "$ANDROID_HOME"/build-tools/*/{tool} "$@"', tool, *args]
+        return run(self.devshell(argv), name=f"{tool} {args[0]}", **kwargs)
 
     def devshell(self, argv):
         """argv run on the host in the fork's devShell, which keeps the host's PATH."""
         return ["nix", "develop", self.cfg["flake"], "-c", *argv]
 
+    def in_devshell(self, argv, **kwargs):
+        """`run` of argv in the fork's devShell; a failure names argv, not nix."""
+        return run(self.devshell(argv), name=" ".join(argv[:2]), **kwargs)
+
     def deploy_fdroid(self):
         d = self.cfg["deploy"]
         log = self.log("deploy")
         signed = self.artifact.with_name(self.artifact.stem + "-signed.apk")
-        run(
-            self.tool("apksigner") + [
+        self.tool(
+            "apksigner", [
                 "sign", "--ks", d["keystore"], "--ks-key-alias", d["key_alias"],
                 "--ks-pass", f"file:{d['key_pass_file']}", "--out", str(signed), str(self.artifact),
             ],
             log=log,
         )
-        certs = run(self.tool("apksigner") + ["verify", "--print-certs", str(signed)]).stdout
+        certs = self.tool("apksigner", ["verify", "--print-certs", str(signed)]).stdout
         digests = re.findall(r"Signer #\d+ certificate SHA-256 digest: ([0-9a-f]+)", certs)
         if digests != [d["cert_sha256"]]:
             raise ForkError(f"signed APK has signers {digests}, expected [{d['cert_sha256']}]")
-        badging = run(self.tool("aapt2") + ["dump", "badging", str(signed)]).stdout
+        badging = self.tool("aapt2", ["dump", "badging", str(signed)]).stdout
         m = re.search(r"package: name='([^']+)' versionCode='(\d+)'", badging)
         if not m or m.group(1) != d["app_id"]:
             raise ForkError(f"APK is {m.group(1) if m else '?'}, expected {d['app_id']}")
@@ -665,8 +674,8 @@ class Fork:
             os.remove(path)
         # fdroid needs java, apksigner and an SDK; with sdk_path unset in the
         # repo's config.yml it uses the devShell's ANDROID_HOME.
-        run(self.devshell(["fdroid", "update"]), cwd=repo_dir, log=log)
-        run(self.devshell(["fdroid", "deploy", "-v"]), cwd=repo_dir, log=log)
+        self.in_devshell(["fdroid", "update"], cwd=repo_dir, log=log)
+        self.in_devshell(["fdroid", "deploy", "-v"], cwd=repo_dir, log=log)
         git(self.repo, "tag", "-f", "fork-deployed", self.branch)
         self.status = "deployed"
         self.note(f"deployed to {d['repo_dir']} as {target.name}")
