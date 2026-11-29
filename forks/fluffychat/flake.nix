@@ -50,6 +50,8 @@
           # golden_screenshot:download_apple_fonts unpacks a dmg; p7zip
           # cannot read the cpio payload inside.
           pkgs._7zz
+          # fork-maint's deploy runs fdroid update and fdroid deploy here.
+          pkgs.fdroidserver
         ];
 
         ANDROID_HOME = sdk;
