@@ -26,6 +26,13 @@ Then do only the failing step, by hand, in the repository:
   drop one silently. Files listed under `rebase.upstream_wins` in fork.yaml
   take upstream's side. A `backup/<branch>-<date>` branch holds the
   previous state.
+- `fetch`: a command of the box's fetch phase failed, typically dependency
+  resolution after upstream moved a dependency the fork pins or patches.
+  Move the fork's pins to what upstream now requires. You have no network:
+  take versions and archive hashes from upstream's lock files, and source
+  revisions from the fork's `inputs`. Check that the fork's patches still
+  apply to the new versions and still do what they say. If the failure is
+  the network or the host, change nothing and say so.
 - `verify` or `build`: read the failing log, find the cause in the tree
   (a dependency that moved, an API that changed, a test that needs
   updating), fix it, and commit on the fork branch with a message that

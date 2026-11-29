@@ -64,9 +64,10 @@ TODAY = NOW.strftime("%Y-%m-%d")
 LOG_DIR = RUN_ROOT / TODAY
 
 
-# Steps whose failure an agent turn may fix. Fetch failures are network or
-# host state; deploy failures are host state.
-AGENT_STEPS = ("rebase", "verify", "build")
+# Steps whose failure an agent turn may fix. "fetch" is the box's fetch
+# phase, where dependency resolution fails when upstream moves a dependency;
+# a failed git fetch sets no step. Deploy failures are host state.
+AGENT_STEPS = ("rebase", "fetch", "verify", "build")
 
 
 # Sections of fork.yaml that make a fork automated, one per way of building.
@@ -92,7 +93,7 @@ def host_config():
 
 
 def agent_config(host):
-    cfg = {"harness": "none", "max_turns": 40, "timeout_minutes": 45}
+    cfg = {"harness": "none", "max_turns": 40, "timeout_minutes": 45, "max_rounds": 3}
     cfg.update(host.get("agent") or {})
     return cfg
 
@@ -896,7 +897,8 @@ class Fork:
                 git(self.repo, "merge-base", "--is-ancestor", before, after, check=False).returncode == 0 \
                 else "rebased,"
             change = f"{n} new commits, tip {after[:10]}"
-        summary = f"agent ({harness}): {outcome}, {change}" + (", tree left dirty" if dirty else "")
+        summary = (f"agent ({harness}) on {self.failed_step}: {outcome}, {change}"
+                   + (", tree left dirty" if dirty else ""))
         self.agent = {"harness": harness, "outcome": outcome, "before": before, "after": after,
                       "dirty": dirty, "log": log.name}
         return summary
@@ -906,6 +908,35 @@ class Fork:
         if self.new_base_rev:
             head = f"{self.name}: {self.old_base[:10]} -> {self.new_base_rev[:10]} ({self.base_ref}) | {self.status}"
         return "\n".join([head] + [f"  - {line}" for line in self.lines])
+
+
+def run_fork(name, cfg, args, agent):
+    """Pass over one fork, with agent turns while it is blocked at a step
+    an agent may fix.
+
+    Each turn is followed by another pass, which is the judge; the last
+    pass's report replaces the earlier ones. A step that is still failing
+    after its turn ends the rounds, as does `agent.max_rounds`.
+    """
+    fork = Fork(name, cfg, args)
+    fork.process()
+    if agent["harness"] == "none" or args.no_agent:
+        return fork
+    tried, summaries = set(), []
+    while (fork.status == "blocked" and fork.failed_step in AGENT_STEPS
+           and fork.failed_step not in tried and len(tried) < agent["max_rounds"]):
+        tried.add(fork.failed_step)
+        summaries.append(fork.agent_turn(agent))
+        retry = Fork(name, cfg, args)
+        retry.agent = fork.agent
+        retry.old_base, retry.backup = fork.old_base, fork.backup
+        if fork.backup:
+            retry.note(f"backup: {fork.backup}")
+        for summary in summaries:
+            retry.note(summary)
+        retry.process()
+        fork = retry
+    return fork
 
 
 def kumatest(argv):
@@ -970,21 +1001,7 @@ def main():
             errors.append(f"{name}: {e}")
             report_push(name, False, str(e))
             continue
-        fork = Fork(name, cfg, args)
-        fork.process()
-        if (fork.status == "blocked" and fork.failed_step in AGENT_STEPS
-                and agent["harness"] != "none" and not args.no_agent):
-            # One agent turn, then one more pass of the same fork. The
-            # second pass is the judge; its report replaces the first.
-            summary = fork.agent_turn(agent)
-            retry = Fork(name, cfg, args)
-            retry.agent = fork.agent
-            retry.old_base = fork.old_base
-            if fork.backup:
-                retry.note(f"backup: {fork.backup}")
-            retry.note(summary)
-            retry.process()
-            fork = retry
+        fork = run_fork(name, cfg, args, agent)
         forks.append(fork)
         report_push(name, *push_result(fork.status, fork.attention))
 

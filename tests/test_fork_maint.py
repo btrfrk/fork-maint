@@ -299,6 +299,58 @@ class StoreArtifactTest(unittest.TestCase):
         self.assertEqual(fork.artifact.read_text(), "new")
 
 
+
+class RunForkTest(unittest.TestCase):
+    """Agent rounds over scripted passes: each pass fails at the next step."""
+
+    def run_fork(self, failing_steps, max_rounds=3, harness="claude", no_agent=False):
+        passes, turns = list(failing_steps), []
+
+        class FakeFork:
+            def __init__(self, name, cfg, args):
+                self.lines, self.agent = [], None
+                self.old_base, self.backup = "old", "backup/main-1"
+
+            def note(self, line):
+                self.lines.append(line)
+
+            def process(self):
+                self.failed_step = passes.pop(0)
+                self.status = "blocked" if self.failed_step else "deployed"
+
+            def agent_turn(self, cfg):
+                turns.append(self.failed_step)
+                return f"agent on {self.failed_step}"
+
+        agent = {"harness": harness, "max_rounds": max_rounds}
+        args = argparse.Namespace(no_agent=no_agent)
+        with unittest.mock.patch.object(fm, "Fork", FakeFork):
+            fork = fm.run_fork("demo", {}, args, agent)
+        return fork, turns
+
+    def test_each_failing_step_gets_a_turn(self):
+        fork, turns = self.run_fork(["rebase", "fetch", "build", None])
+        self.assertEqual(turns, ["rebase", "fetch", "build"])
+        self.assertEqual(fork.status, "deployed")
+        self.assertEqual(fork.lines, ["backup: backup/main-1", "agent on rebase",
+                                      "agent on fetch", "agent on build"])
+
+    def test_a_step_failing_again_ends_the_rounds(self):
+        fork, turns = self.run_fork(["rebase", "build", "build"])
+        self.assertEqual(turns, ["rebase", "build"])
+        self.assertEqual(fork.failed_step, "build")
+
+    def test_rounds_are_bounded(self):
+        fork, turns = self.run_fork(["rebase", "fetch", "verify"], max_rounds=2)
+        self.assertEqual(turns, ["rebase", "fetch"])
+        self.assertEqual(fork.failed_step, "verify")
+
+    def test_no_turn_for_other_steps_or_without_an_agent(self):
+        self.assertEqual(self.run_fork(["deploy"])[1], [])
+        self.assertEqual(self.run_fork(["build"], harness="none")[1], [])
+        self.assertEqual(self.run_fork(["build"], no_agent=True)[1], [])
+
+
 class NewBaseTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

@@ -207,10 +207,13 @@ is left as it was. A fork without `box:` or `nix:` is reported as not automated.
 ## The agent on failure
 
 With `agent.harness` set to `claude` or `codex` in the host config, a
-fork blocked at rebase, verify or build gets one headless agent turn,
-then one more pass of that fork, which is the judge. `agent.max_turns`
-(claude only) and `agent.timeout_minutes` bound the turn; `agent.model`
-is passed to codex. The prompt is `agent/prompt.md`, with the fork's
+fork blocked at rebase, fetch (the box's fetch phase, not `git fetch`),
+verify or build gets a headless agent turn, then one more pass of that
+fork, which is the judge. While that pass is blocked at another of these
+steps, the next turn follows, up to `agent.max_rounds` turns (default 3);
+a step still failing after its turn ends the rounds. The last pass
+reports, with every turn's summary. `agent.max_turns` (claude only) and
+`agent.timeout_minutes` bound each turn; `agent.model` is passed to codex. The prompt is `agent/prompt.md`, with the fork's
 merged config and `NOTES.md` as its facts and rules.
 
 The turn runs inside aisan: `aisan claude <repo> --binds ... -- -p

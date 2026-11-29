@@ -5,8 +5,9 @@
 push_url: https://kuma.example/api/push/<token>     # optional, one push per full run
 
 agent:
-  harness: none             # "claude" or "codex" to run one agent turn on a blocked fork
-  max_turns: 40             # claude only
+  harness: none             # "claude" or "codex" to run agent turns on a blocked fork
+  max_rounds: 3             # agent turns per fork, each for a different failing step
+  max_turns: 40             # claude only, per agent turn
   timeout_minutes: 45
   # model: ""               # codex only, passed as aisan --model
 
