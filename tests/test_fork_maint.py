@@ -349,6 +349,22 @@ class NewBaseTest(unittest.TestCase):
         subprocess.run(["git", "-C", str(self.repo), "tag", "fork-deployed"], check=True)
         self.assertTrue(up_to_date({"kind": "arch", "repo_dir": "/srv/repo"}))
 
+    def test_pass_after_agent_rebase_reports_first_base(self):
+        fork = self.fork({"tags": "v1.*"})
+        fork.args = argparse.Namespace(force=False)
+        fork.status = "blocked"
+        fork.old_base = self.rev("v1.2")
+        self.assertTrue(fork.rebase())
+        self.assertEqual(fork.lines, [])
+        self.assertTrue(fork.report().startswith(
+            f"demo: {self.rev('v1.2')[:10]} -> {self.rev('v1.10')[:10]} (v1.10) | blocked"))
+
+    def test_unchanged_base(self):
+        fork = self.fork({"tags": "v1.*"})
+        fork.args = argparse.Namespace(force=False)
+        self.assertTrue(fork.rebase())
+        self.assertEqual(fork.lines, [f"base unchanged at v1.10 {self.rev('v1.10')[:10]}"])
+
 
 class SrcinfoTest(unittest.TestCase):
     SRCINFO = textwrap.dedent("""\

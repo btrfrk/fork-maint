@@ -280,6 +280,8 @@ class Fork:
         self.out = self.state / "out"
         self.root = self.state / "root" if self.cfg.get("rootfs") else None
         self.lines = []  # report detail lines
+        self.old_base = self.new_base_rev = self.base_ref = None
+        self.backup = None
         self.attention = []
         self.status = "blocked"
         for d in (self.state, self.box_home, self.out, LOG_DIR):
@@ -330,7 +332,10 @@ class Fork:
         cur_base = git_out(self.repo, "merge-base", new_base, self.branch)
         built = self.tag_rev("fork-built")
         deployed = self.tag_rev("fork-deployed")
-        self.old_base, self.new_base_rev, self.base_ref = cur_base, new_base, ref
+        # A pass after an agent turn keeps the first pass's base: the agent may
+        # have rebased the branch already.
+        self.old_base = self.old_base or cur_base
+        self.new_base_rev, self.base_ref = new_base, ref
         d = self.cfg.get("deploy", {})
         auto_deploy = d.get("kind") == "fdroid" or (d.get("kind") == "arch" and d.get("repo_dir"))
         if (new_base == cur_base and built == tip and (not auto_deploy or deployed == tip)
@@ -340,12 +345,14 @@ class Fork:
         if git_out(self.repo, "status", "--porcelain", "--untracked-files=no"):
             raise ForkError(f"{self.repo} has uncommitted changes")
         if new_base == cur_base:
-            self.note(f"base unchanged at {ref} {new_base[:10]}")
+            if self.old_base == new_base:
+                self.note(f"base unchanged at {ref} {new_base[:10]}")
             return True
 
         backup = f"backup/{self.branch}-{NOW:%Y%m%d}"
         if git(self.repo, "rev-parse", "-q", "--verify", backup, check=False).returncode != 0:
             git(self.repo, "branch", backup, self.branch)
+        self.backup = backup
         self.note(f"backup: {backup}")
 
         # Files where upstream's version is always taken at a conflict. The
@@ -896,7 +903,7 @@ class Fork:
 
     def report(self):
         head = f"{self.name}: {self.status}"
-        if getattr(self, "old_base", None):
+        if self.new_base_rev:
             head = f"{self.name}: {self.old_base[:10]} -> {self.new_base_rev[:10]} ({self.base_ref}) | {self.status}"
         return "\n".join([head] + [f"  - {line}" for line in self.lines])
 
@@ -972,7 +979,10 @@ def main():
             summary = fork.agent_turn(agent)
             retry = Fork(name, cfg, args)
             retry.agent = fork.agent
-            retry.lines.append(summary)
+            retry.old_base = fork.old_base
+            if fork.backup:
+                retry.note(f"backup: {fork.backup}")
+            retry.note(summary)
             retry.process()
             fork = retry
         forks.append(fork)
