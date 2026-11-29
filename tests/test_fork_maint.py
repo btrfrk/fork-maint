@@ -127,32 +127,41 @@ class PushTest(unittest.TestCase):
         self.assertEqual(fm.push("file:///etc/passwd", True, "ok"), "push_url is not an http(s) URL")
         self.assertEqual(self.queries, [])
 
-    def test_main_pushes_each_fork(self):
+    def run_main(self, config, *argv, forks=("loads", "unset")):
+        """main() on forks whose fork.yaml leaves `repo` to the host; its exit code."""
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        root = Path(tmp.name)
-        for name in ("loads", "unset"):
+        self.root = root = Path(tmp.name)
+        for name in forks:
             (root / "forks" / name).mkdir(parents=True)
-            (root / "forks" / name / "fork.yaml").write_text("repo: null\nfork:\n  branch: main\n")
-        config = root / "config.yaml"
-        config.write_text(textwrap.dedent(f"""\
-            forks:
-              loads:
-                repo: {root}
-                push_url: {self.base}/good
-              unset:
-                push_url: {self.base}/missing
-            """))
-        patches = {"FORKS": root / "forks", "CONFIG": config, "STATE_ROOT": root / "state",
-                   "LOG_DIR": root / "log"}
+            (root / "forks" / name / "fork.yaml").write_text(
+                "repo: null\nfork:\n  branch: main\nbox:\n  build: [make]\n"
+                if name == "unset" else "repo: null\nfork:\n  branch: main\n")
+        self.config = root / "config.yaml"
+        self.config.write_text(textwrap.dedent(config.format(root=root, base=self.base)))
+        patches = {"FORKS": root / "forks", "CONFIG": self.config,
+                   "STATE_ROOT": root / "state", "LOG_DIR": root / "log"}
         for key, value in patches.items():
             self.addCleanup(setattr, fm, key, getattr(fm, key))
             setattr(fm, key, value)
-        argv = ["fork-maint", "loads", "unset"]
-        with unittest.mock.patch("sys.argv", argv), unittest.mock.patch("builtins.print"), \
-                self.assertRaises(SystemExit) as exit:
+        with unittest.mock.patch("sys.argv", ["fork-maint", *argv]), \
+                unittest.mock.patch("builtins.print"), self.assertRaises(SystemExit) as exit:
             fm.main()
-        self.assertEqual(exit.exception.code, 1)
+        return exit.exception.code
+
+    def test_main_pushes_each_fork(self):
+        code = self.run_main("""\
+            push_url: {base}/run
+            forks:
+              loads:
+                repo: {root}
+                push_url: {base}/good
+              unset:
+                push_url: {base}/missing
+            """, "loads", "unset")
+        root, config = self.root, self.config
+        self.assertEqual(code, 1)
+        # A named run leaves the run's monitor alone.
         self.assertEqual(self.queries, [
             {"status": ["up"], "msg": ["not automated"]},
             {"status": ["down"], "msg": [f"not set: repo; add under forks.unset in {config}"]},
@@ -160,6 +169,73 @@ class PushTest(unittest.TestCase):
         report = (root / "log/report.md").read_text()
         self.assertIn("- unset: push failed: HTTP Error 404", report)
         self.assertNotIn(self.base, (root / "log/loads-config.yaml").read_text())
+
+    def test_full_run_pushes_once(self):
+        code = self.run_main("""\
+            push_url: {base}/good
+            forks:
+              unset: {{}}
+            """, forks=("unset",))
+        self.assertEqual(code, 1)
+        self.assertEqual(self.queries, [{"status": ["down"], "msg": [
+            f"FAILED unset: not set: repo; add under forks.unset in {self.config}"]}])
+
+    def test_failed_run_push_is_reported(self):
+        code = self.run_main("""\
+            push_url: {base}/missing
+            forks: {{}}
+            """, forks=())
+        self.assertEqual(code, 1)
+        self.assertIn("- push failed: HTTP Error 404", (self.root / "log/report.md").read_text())
+
+    def kumatest(self, config, *argv):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / "config.yaml"
+        path.write_text(textwrap.dedent(config.format(base=self.base)))
+        self.addCleanup(setattr, fm, "CONFIG", fm.CONFIG)
+        fm.CONFIG = path
+        with unittest.mock.patch("sys.argv", ["fork-maint", "kumatest", *argv]), \
+                unittest.mock.patch("builtins.print") as out, self.assertRaises(SystemExit) as exit:
+            fm.main()
+        return exit.exception.code, [call.args[0] for call in out.call_args_list]
+
+    def test_kumatest_pushes_every_monitor(self):
+        config = """\
+            push_url: {base}/good
+            forks:
+              a:
+                push_url: {base}/good?x=1
+              b:
+                repo: ~/src/b
+            """
+        self.assertEqual(self.kumatest(config), (0, ["run: ok", "a: ok"]))
+        self.assertEqual([q["status"] for q in self.queries], [["up"], ["up"]])
+        self.assertEqual(self.queries[0]["msg"], ["test from fork-maint kumatest"])
+        self.assertEqual(self.kumatest(config, "--down", "a"), (0, ["a: ok"]))
+        self.assertEqual(self.queries[2]["status"], ["down"])
+        self.assertEqual(self.kumatest(config, "b"), (1, ["b: no push_url"]))
+
+    def test_kumatest_fails_on_a_failed_push(self):
+        code, out = self.kumatest("push_url: {base}/missing\n")
+        self.assertEqual(code, 1)
+        self.assertEqual(out, ["run: HTTP Error 404: Not Found"])
+
+    def test_kumatest_without_urls(self):
+        self.assertEqual(self.kumatest("forks: {{}}\n")[0], 1)
+        self.assertEqual(self.queries, [])
+
+    def test_run_result(self):
+        def fork(name, status, *attention):
+            return argparse.Namespace(name=name, status=status, attention=list(attention))
+        self.assertEqual(
+            fm.run_push_result([fork("a", "deployed"), fork("b", "up to date")], []),
+            (True, "ok a: deployed; b: up to date"))
+        self.assertEqual(
+            fm.run_push_result([fork("a", "blocked", "a: build failed"),
+                                fork("b", "built, not deployed", "b: install with x")],
+                               ["c: not set: repo"]),
+            (False, "FAILED c: not set: repo; a: build failed"))
 
     def test_down_only_when_blocked(self):
         self.assertEqual(fm.push_result("blocked", ["demo: rebase failed"]),

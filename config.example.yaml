@@ -2,6 +2,8 @@
 # FORK_MAINT_CONFIG at it). forks.<name> is merged over forks/<name>/fork.yaml;
 # every null there must be set here.
 
+push_url: https://kuma.example/api/push/<token>     # optional, one push per full run
+
 agent:
   harness: none             # "claude" or "codex" to run one agent turn on a blocked fork
   max_turns: 40             # claude only
@@ -17,7 +19,7 @@ arch_repo: &arch_repo
 forks:
   azahar:
     repo: ~/src/azahar
-    push_url: https://kuma.example/api/push/<token>   # optional, any fork
+    push_url: https://kuma.example/api/push/<token>   # optional, a monitor for this fork alone
     fork:
       remote: myfork        # optional
     deploy:

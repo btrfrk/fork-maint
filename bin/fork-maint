@@ -6,6 +6,7 @@
 """Bring forks up to date with upstream, build them in a box, deploy them.
 
 usage: fork-maint [--force] [--no-push] [--no-deploy] [--no-agent] [fork ...]
+       fork-maint kumatest [--down] [fork ...]
 
 Each fork is a directory under forks/ in this repo with a fork.yaml (see README.md).
 The host config ($XDG_CONFIG_HOME/fork-maint/config.yaml) is merged over it
@@ -251,6 +252,14 @@ def push(url, ok, msg):
 def push_result(status, attention):
     """(ok, message) for a fork's push monitor: down only when blocked."""
     return status != "blocked", f"{status}: {'; '.join(attention)}" if attention else status
+
+
+def run_push_result(forks, errors):
+    """(ok, message) for the run's push monitor: down on any error or blocked fork."""
+    failed = errors + [a for f in forks if f.status == "blocked" for a in f.attention]
+    if failed:
+        return False, "FAILED " + "; ".join(failed)
+    return True, "ok " + "; ".join(f"{f.name}: {f.status}" for f in forks)
 
 
 def nix_system():
@@ -892,8 +901,39 @@ class Fork:
         return "\n".join([head] + [f"  - {line}" for line in self.lines])
 
 
+def kumatest(argv):
+    """Send a test push to the configured Uptime Kuma monitors; the exit code."""
+    parser = argparse.ArgumentParser(
+        prog="fork-maint kumatest",
+        description="Send a test push to the run's monitor and every fork's.")
+    parser.add_argument("forks", nargs="*", help="only these forks' monitors")
+    parser.add_argument("--down", action="store_true", help="push down instead of up")
+    args = parser.parse_args(argv)
+    host = host_config()
+    fork_cfgs = host.get("forks") or {}
+    if args.forks:
+        targets = [(name, (fork_cfgs.get(name) or {}).get("push_url")) for name in args.forks]
+    else:
+        targets = [("run", host.get("push_url")),
+                   *((name, (cfg or {}).get("push_url")) for name, cfg in fork_cfgs.items())]
+        targets = [(name, url) for name, url in targets if url]
+        if not targets:
+            print(f"{CONFIG}: no push_url", file=sys.stderr)
+            return 1
+    failed = False
+    for name, url in targets:
+        error = push(url, not args.down, "test from fork-maint kumatest") if url else "no push_url"
+        print(f"{name}: {error or 'ok'}")
+        failed = failed or error is not None
+    return 1 if failed else 0
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    if sys.argv[1:2] == ["kumatest"]:
+        sys.exit(kumatest(sys.argv[2:]))
+    parser = argparse.ArgumentParser(
+        description=__doc__.split("\n\n")[0],
+        epilog="fork-maint kumatest [--down] [fork ...] sends a test push to the monitors.")
     parser.add_argument("forks", nargs="*")
     parser.add_argument("--force", action="store_true", help="run even if nothing changed")
     parser.add_argument("--no-push", action="store_true", help="do not push the fork remote")
@@ -937,6 +977,12 @@ def main():
             fork = retry
         forks.append(fork)
         report_push(name, *push_result(fork.status, fork.attention))
+
+    # Only a full run reports to the run's monitor: rerunning one fork by
+    # hand must not clear a failure of another.
+    if host.get("push_url") and not args.forks:
+        if error := push(host["push_url"], *run_push_result(forks, errors)):
+            errors.append(f"push failed: {error}")
 
     attention = errors + [a for f in forks for a in f.attention]
     report = [

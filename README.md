@@ -91,7 +91,7 @@ Keys `fork-maint` reads:
 | `box.artifact` | path or glob of the build output in the workspace; a glob keeps the file name |
 | `nix.package` | in place of `box`: build this package of `flake` with `nix build`, below |
 | `deploy.kind` | `fdroid`, `arch` or `image`, below |
-| `push_url` | host config only: an Uptime Kuma push URL for this fork, below |
+| `push_url` | host config only: an Uptime Kuma push URL for this fork, below; the top-level `push_url` is the run's |
 
 `deploy.kind: fdroid` re-signs the APK with `deploy.keystore`,
 `key_alias` and `key_pass_file`, checks that `deploy.cert_sha256` is the
@@ -132,12 +132,19 @@ as `backup/<branch>-<date>`; rebase it; realize the devShell; run the
 box phases in a clone of the fork repo; push; sign and deploy on the
 host.
 
-A fork with `push_url` reports each run to its own Uptime Kuma push
-monitor: `down` when it is blocked or its config does not load, `up`
-otherwise, with the status and the fork's "Needs attention" lines as the
-message. After an agent turn, the rerun reports. A failed push is listed
-under "Needs attention" and makes the run exit 1. The URL is not written
-to the run record, which the agent reads.
+With a top-level `push_url` in the host config, a run without fork
+arguments reports to that Uptime Kuma push monitor: `down` when a fork is
+blocked or the run has an error, with those lines as the message, `up`
+otherwise. A run on named forks leaves that monitor alone, so rerunning
+one fork by hand does not clear another's failure. A fork can also have
+its own `push_url` under `forks.<name>`; it gets a push after every pass
+of that fork, `down` when it is blocked or its config does not load. After
+an agent turn, the rerun reports. A failed push is listed under "Needs
+attention" and makes the run exit 1. The URLs are not written to the run
+record, which the agent reads.
+
+`fork-maint kumatest [--down] [fork ...]` sends a test push (`up`, or
+`down`) to the run's monitor and every fork's, or only to the named forks'.
 
 The box is bwrap with its own namespaces: `/usr`, `/etc` and
 `/nix/store` read-only, a persistent box home under
