@@ -1,11 +1,14 @@
 import argparse
+import http.server
 import importlib.machinery
 import importlib.util
 import subprocess
 import tempfile
 import textwrap
+import threading
 import unittest
 import unittest.mock
+import urllib.parse
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parent.parent / "bin/fork-maint"
@@ -70,6 +73,11 @@ class LoadForkTest(unittest.TestCase):
         self.assertEqual(cfg["fork"], {"branch": "main", "remote": "mine"})
         self.assertEqual(cfg["flake"], str(self.forks / "demo"))
 
+    def test_push_url_stays_out_of_the_fork_config(self):
+        cfg = fm.load_fork("demo", {"forks": {"demo": {"repo": "~/src/demo",
+                                                       "push_url": "https://kuma/api/push/t"}}})
+        self.assertNotIn("push_url", cfg)
+
     def test_unset_null_is_an_error(self):
         with self.assertRaisesRegex(fm.ForkError, r"not set: repo; add under forks\.demo"):
             fm.load_fork("demo", {})
@@ -81,6 +89,84 @@ class LoadForkTest(unittest.TestCase):
         self.assertTrue(fm.is_automated(fork_yaml))
         fork_yaml.write_text("repo: null\n# box: in a comment\n")
         self.assertFalse(fm.is_automated(fork_yaml))
+
+
+class PushTest(unittest.TestCase):
+    def setUp(self):
+        self.queries = []
+        queries = self.queries
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                path, _, query = self.path.partition("?")
+                queries.append(urllib.parse.parse_qs(query))
+                self.send_response(200 if path == "/api/push/good" else 404)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.base = f"http://127.0.0.1:{server.server_port}/api/push"
+
+    def test_sends_status_and_message(self):
+        self.assertIsNone(fm.push(f"{self.base}/good", False, "x" * 300))
+        self.assertIsNone(fm.push(f"{self.base}/good?ping=", True, "ok"))
+        self.assertEqual(self.queries[0], {"status": ["down"], "msg": ["x" * fm.PUSH_MSG_MAX]})
+        self.assertEqual(self.queries[1]["status"], ["up"])
+
+    def test_error_does_not_name_the_token(self):
+        error = fm.push(f"{self.base}/secret-token", True, "ok")
+        self.assertIn("404", error)
+        self.assertNotIn("secret-token", error)
+
+    def test_only_http(self):
+        self.assertEqual(fm.push("file:///etc/passwd", True, "ok"), "push_url is not an http(s) URL")
+        self.assertEqual(self.queries, [])
+
+    def test_main_pushes_each_fork(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        for name in ("loads", "unset"):
+            (root / "forks" / name).mkdir(parents=True)
+            (root / "forks" / name / "fork.yaml").write_text("repo: null\nfork:\n  branch: main\n")
+        config = root / "config.yaml"
+        config.write_text(textwrap.dedent(f"""\
+            forks:
+              loads:
+                repo: {root}
+                push_url: {self.base}/good
+              unset:
+                push_url: {self.base}/missing
+            """))
+        patches = {"FORKS": root / "forks", "CONFIG": config, "STATE_ROOT": root / "state",
+                   "LOG_DIR": root / "log"}
+        for key, value in patches.items():
+            self.addCleanup(setattr, fm, key, getattr(fm, key))
+            setattr(fm, key, value)
+        argv = ["fork-maint", "loads", "unset"]
+        with unittest.mock.patch("sys.argv", argv), unittest.mock.patch("builtins.print"), \
+                self.assertRaises(SystemExit) as exit:
+            fm.main()
+        self.assertEqual(exit.exception.code, 1)
+        self.assertEqual(self.queries, [
+            {"status": ["up"], "msg": ["not automated"]},
+            {"status": ["down"], "msg": [f"not set: repo; add under forks.unset in {config}"]},
+        ])
+        report = (root / "log/report.md").read_text()
+        self.assertIn("- unset: push failed: HTTP Error 404", report)
+        self.assertNotIn(self.base, (root / "log/loads-config.yaml").read_text())
+
+    def test_down_only_when_blocked(self):
+        self.assertEqual(fm.push_result("blocked", ["demo: rebase failed"]),
+                         (False, "blocked: demo: rebase failed"))
+        self.assertEqual(fm.push_result("deployed", []), (True, "deployed"))
+        self.assertEqual(fm.push_result("built, not deployed", ["demo: install with x"]),
+                         (True, "built, not deployed: demo: install with x"))
 
 
 class ArtifactTest(unittest.TestCase):

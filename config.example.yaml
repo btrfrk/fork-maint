@@ -17,6 +17,7 @@ arch_repo: &arch_repo
 forks:
   azahar:
     repo: ~/src/azahar
+    push_url: https://kuma.example/api/push/<token>   # optional, any fork
     fork:
       remote: myfork        # optional
     deploy:

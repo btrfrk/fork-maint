@@ -91,6 +91,7 @@ Keys `fork-maint` reads:
 | `box.artifact` | path or glob of the build output in the workspace; a glob keeps the file name |
 | `nix.package` | in place of `box`: build this package of `flake` with `nix build`, below |
 | `deploy.kind` | `fdroid`, `arch` or `image`, below |
+| `push_url` | host config only: an Uptime Kuma push URL for this fork, below |
 
 `deploy.kind: fdroid` re-signs the APK with `deploy.keystore`,
 `key_alias` and `key_pass_file`, checks that `deploy.cert_sha256` is the
@@ -130,6 +131,13 @@ the branch tip is built (and deployed, for `fdroid`); back the branch up
 as `backup/<branch>-<date>`; rebase it; realize the devShell; run the
 box phases in a clone of the fork repo; push; sign and deploy on the
 host.
+
+A fork with `push_url` reports each run to its own Uptime Kuma push
+monitor: `down` when it is blocked or its config does not load, `up`
+otherwise, with the status and the fork's "Needs attention" lines as the
+message. After an agent turn, the rerun reports. A failed push is listed
+under "Needs attention" and makes the run exit 1. The URL is not written
+to the run record, which the agent reads.
 
 The box is bwrap with its own namespaces: `/usr`, `/etc` and
 `/nix/store` read-only, a persistent box home under

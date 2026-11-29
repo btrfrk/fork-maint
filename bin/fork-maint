@@ -41,6 +41,9 @@ import re
 import shutil
 import subprocess
 import sys
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 import yaml
@@ -67,6 +70,11 @@ AGENT_STEPS = ("rebase", "verify", "build")
 
 # Sections of fork.yaml that make a fork automated, one per way of building.
 BUILD_KINDS = ("box", "nix")
+
+
+PUSH_TIMEOUT = 10
+# Uptime Kuma shows the message on the monitor; keep it readable.
+PUSH_MSG_MAX = 250
 
 
 class ForkError(Exception):
@@ -115,6 +123,9 @@ def load_fork(name, host):
     fork_dir = FORKS / name
     cfg = merge(yaml.safe_load((fork_dir / "fork.yaml").read_text()),
                 (host.get("forks") or {}).get(name) or {})
+    # The push URL holds the monitor's token. Only main() needs it, and the
+    # merged config goes to the run record, which the agent reads.
+    cfg.pop("push_url", None)
     missing = list(null_keys(cfg))
     if missing:
         raise ForkError(f"not set: {', '.join(missing)}; add under forks.{name} in {CONFIG}")
@@ -217,6 +228,29 @@ def srcinfo_deps(srcinfo, machine):
             if name not in names:
                 names.append(name)
     return names
+
+
+def push(url, ok, msg):
+    """Report to an Uptime Kuma push monitor; the error, or None."""
+    if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
+        return "push_url is not an http(s) URL"
+    query = urllib.parse.urlencode({"status": "up" if ok else "down", "msg": msg[:PUSH_MSG_MAX]})
+    try:
+        with urllib.request.urlopen(f"{url}{'&' if '?' in url else '?'}{query}",
+                                    timeout=PUSH_TIMEOUT):
+            pass
+    # Unlike the URL, the error text carries no token.
+    except urllib.error.HTTPError as e:
+        e.close()
+        return str(e)
+    except OSError as e:
+        return str(e)
+    return None
+
+
+def push_result(status, attention):
+    """(ok, message) for a fork's push monitor: down only when blocked."""
+    return status != "blocked", f"{status}: {'; '.join(attention)}" if attention else status
 
 
 def nix_system():
@@ -876,11 +910,18 @@ def main():
     errors = [f"{CONFIG}: no fork {name!r} in {FORKS}"
               for name in host.get("forks") or {} if not (FORKS / name / "fork.yaml").exists()]
     forks = []
+
+    def report_push(name, ok, msg):
+        url = ((host.get("forks") or {}).get(name) or {}).get("push_url")
+        if url and (error := push(url, ok, msg)):
+            errors.append(f"{name}: push failed: {error}")
+
     for name in names:
         try:
             cfg = load_fork(name, host)
         except ForkError as e:
             errors.append(f"{name}: {e}")
+            report_push(name, False, str(e))
             continue
         fork = Fork(name, cfg, args)
         fork.process()
@@ -895,6 +936,7 @@ def main():
             retry.process()
             fork = retry
         forks.append(fork)
+        report_push(name, *push_result(fork.status, fork.attention))
 
     attention = errors + [a for f in forks for a in f.attention]
     report = [
