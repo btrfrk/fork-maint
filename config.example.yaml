@@ -2,7 +2,7 @@
 # FORK_MAINT_CONFIG at it). forks.<name> is merged over forks/<name>/fork.yaml;
 # every null there must be set here.
 
-push_url: https://kuma.example/api/push/<token>     # optional, one push per full run
+push_url: https://kuma.example/api/push/<token>     # optional, one push per run, all forks
 
 agent:
   harness: none             # "claude" or "codex" to run agent turns on a blocked fork

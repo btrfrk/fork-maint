@@ -259,12 +259,39 @@ def push_result(status, attention):
     return status != "blocked", f"{status}: {'; '.join(attention)}" if attention else status
 
 
-def run_push_result(forks, errors):
-    """(ok, message) for the run's push monitor: down on any error or blocked fork."""
-    failed = errors + [a for f in forks if f.status == "blocked" for a in f.attention]
+def run_push_result(outcomes, errors):
+    """(ok, message) for the run's push monitor: down on any error or blocked fork.
+
+    `outcomes` maps each fork to its latest (status, attention).
+    """
+    # A fork whose config does not load is both an error and blocked.
+    failed = list(dict.fromkeys(errors + [a for status, attention in outcomes.values()
+                                          if status == "blocked" for a in attention]))
     if failed:
         return False, "FAILED " + "; ".join(failed)
-    return True, "ok " + "; ".join(f"{f.name}: {f.status}" for f in forks)
+    return True, "ok " + "; ".join(f"{name}: {status}" for name, (status, _) in outcomes.items())
+
+
+def outcome_path(name):
+    return STATE_ROOT / name / "outcome.json"
+
+
+def save_outcome(name, status, attention):
+    """Store a fork's latest outcome, which the run's push monitor reports."""
+    path = outcome_path(name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"status": status, "attention": attention}) + "\n")
+
+
+def load_outcomes(names):
+    """Latest (status, attention) of each fork that has one."""
+    outcomes = {}
+    for name in names:
+        path = outcome_path(name)
+        if path.exists():
+            record = json.loads(path.read_text())
+            outcomes[name] = record["status"], record["attention"]
+    return outcomes
 
 
 def nix_system():
@@ -990,7 +1017,8 @@ def main():
     host = host_config()
     agent = agent_config(host)
 
-    names = args.forks or sorted(p.parent.name for p in FORKS.glob("*/fork.yaml") if is_automated(p))
+    automated = sorted(p.parent.name for p in FORKS.glob("*/fork.yaml") if is_automated(p))
+    names = args.forks or automated
     for name in names:
         if not (FORKS / name / "fork.yaml").exists():
             sys.exit(f"no fork {name!r} in {FORKS}")
@@ -1008,16 +1036,20 @@ def main():
             cfg = load_fork(name, host)
         except ForkError as e:
             errors.append(f"{name}: {e}")
+            save_outcome(name, "blocked", [f"{name}: {e}"])
             report_push(name, False, str(e))
             continue
         fork = run_fork(name, cfg, args, agent)
         forks.append(fork)
+        save_outcome(name, fork.status, fork.attention)
         report_push(name, *push_result(fork.status, fork.attention))
 
-    # Only a full run reports to the run's monitor: rerunning one fork by
-    # hand must not clear a failure of another.
-    if host.get("push_url") and not args.forks:
-        if error := push(host["push_url"], *run_push_result(forks, errors)):
+    # The run's monitor reports every automated fork's latest outcome, so
+    # rerunning one fork by hand neither skips it nor clears another's
+    # failure.
+    if host.get("push_url"):
+        outcomes = load_outcomes(sorted(set(automated) | set(names)))
+        if error := push(host["push_url"], *run_push_result(outcomes, errors)):
             errors.append(f"push failed: {error}")
 
     attention = errors + [a for f in forks for a in f.attention]

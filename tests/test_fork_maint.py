@@ -127,11 +127,13 @@ class PushTest(unittest.TestCase):
         self.assertEqual(fm.push("file:///etc/passwd", True, "ok"), "push_url is not an http(s) URL")
         self.assertEqual(self.queries, [])
 
-    def run_main(self, config, *argv, forks=("loads", "unset")):
+    def run_main(self, config, *argv, forks=("loads", "unset"), root=None):
         """main() on forks whose fork.yaml leaves `repo` to the host; its exit code."""
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = root = Path(tmp.name)
+        if root is None:
+            tmp = tempfile.TemporaryDirectory()
+            self.addCleanup(tmp.cleanup)
+            root = Path(tmp.name)
+        self.root = root
         for name in forks:
             (root / "forks" / name).mkdir(parents=True)
             (root / "forks" / name / "fork.yaml").write_text(
@@ -161,10 +163,11 @@ class PushTest(unittest.TestCase):
             """, "loads", "unset")
         root, config = self.root, self.config
         self.assertEqual(code, 1)
-        # A named run leaves the run's monitor alone.
+        unset = f"not set: repo; add under forks.unset in {config}"
         self.assertEqual(self.queries, [
             {"status": ["up"], "msg": ["not automated"]},
-            {"status": ["down"], "msg": [f"not set: repo; add under forks.unset in {config}"]},
+            {"status": ["down"], "msg": [unset]},
+            {"status": ["down"], "msg": [f"FAILED unset: {unset}; unset: push failed: HTTP Error 404: Not Found"]},
         ])
         report = (root / "log/report.md").read_text()
         self.assertIn("- unset: push failed: HTTP Error 404", report)
@@ -179,6 +182,22 @@ class PushTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(self.queries, [{"status": ["down"], "msg": [
             f"FAILED unset: not set: repo; add under forks.unset in {self.config}"]}])
+
+    def test_named_run_reports_every_forks_latest_outcome(self):
+        config = """\
+            push_url: {base}/good
+            forks:
+              unset: {{}}
+              other:
+                repo: {root}
+            """
+        self.assertEqual(self.run_main(config, forks=("unset", "other")), 1)
+        self.assertEqual(len(self.queries), 1)
+        self.assertEqual(self.run_main(config, "other", forks=(), root=self.root), 0)
+        self.assertEqual(len(self.queries), 2)
+        # The rerun of "other" keeps the stored failure of "unset".
+        self.assertEqual(self.queries[1], {"status": ["down"], "msg": [
+            f"FAILED unset: not set: repo; add under forks.unset in {self.config}"]})
 
     def test_failed_run_push_is_reported(self):
         code = self.run_main("""\
@@ -226,14 +245,13 @@ class PushTest(unittest.TestCase):
         self.assertEqual(self.queries, [])
 
     def test_run_result(self):
-        def fork(name, status, *attention):
-            return argparse.Namespace(name=name, status=status, attention=list(attention))
         self.assertEqual(
-            fm.run_push_result([fork("a", "deployed"), fork("b", "up to date")], []),
+            fm.run_push_result({"a": ("deployed", []), "b": ("up to date", [])}, []),
             (True, "ok a: deployed; b: up to date"))
         self.assertEqual(
-            fm.run_push_result([fork("a", "blocked", "a: build failed"),
-                                fork("b", "built, not deployed", "b: install with x")],
+            fm.run_push_result({"a": ("blocked", ["a: build failed"]),
+                                "b": ("built, not deployed", ["b: install with x"]),
+                                "c": ("blocked", ["c: not set: repo"])},
                                ["c: not set: repo"]),
             (False, "FAILED c: not set: repo; a: build failed"))
 

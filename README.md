@@ -132,11 +132,12 @@ as `backup/<branch>-<date>`; rebase it; realize the devShell; run the
 box phases in a clone of the fork repo; push; sign and deploy on the
 host.
 
-With a top-level `push_url` in the host config, a run without fork
-arguments reports to that Uptime Kuma push monitor: `down` when a fork is
-blocked or the run has an error, with those lines as the message, `up`
-otherwise. A run on named forks leaves that monitor alone, so rerunning
-one fork by hand does not clear another's failure. A fork can also have
+With a top-level `push_url` in the host config, every run reports to
+that Uptime Kuma push monitor: `down` when a fork is blocked or the run
+has an error, with those lines as the message, `up` otherwise. Each
+fork's latest outcome is kept in `outcome.json` in its state directory,
+and the push covers all automated forks, so rerunning one fork by hand
+clears its own failure but not another's. A fork can also have
 its own `push_url` under `forks.<name>`; it gets a push after every pass
 of that fork, `down` when it is blocked or its config does not load. After
 an agent turn, the rerun reports. A failed push is listed under "Needs
