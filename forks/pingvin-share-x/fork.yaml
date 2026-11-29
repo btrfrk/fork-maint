@@ -8,6 +8,7 @@ fork:
   branch: working
   # remote (host config): pushed after a successful build
 patches: git log --oneline <upstream>/main..working
+  # Change AI policy
   # fix(files): skip view counting for user recipients
   # refactor(fileTree): export tree building, sorting and flattening
   # feat(share): image viewer, opt-in via ?view
@@ -15,8 +16,6 @@ patches: git log --oneline <upstream>/main..working
   # feat(viewer): navigate multi-image shares
   # feat(share): open image-only shares in the image viewer
   # feat(share): exclude lookalike characters from generated ids
-  # fix(pwa): exclude dynamic-css-manifest.json from precache
-  # feat(upload): accept files shared to the installed PWA
 flake: .                            # the image, from the workspace clone as input `src`
 nix:
   package: image                    # dockerTools; the sandbox fetches only hash-pinned sources

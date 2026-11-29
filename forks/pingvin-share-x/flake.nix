@@ -34,7 +34,7 @@
       reviewedRecipe = {
         "Dockerfile" = "db7c577eda7ee36ee0dd726392d49746414693f3f708eb8f1af63f4d1861737c";
         "scripts/docker/create-user.sh" = "90fe6f36fc02447f46402f68f9fbb554b98a081cfc32919708c950bfd0e1c784";
-        "scripts/docker/entrypoint.sh" = "e689aea5276e2a0ee2f448ec1d20b3838b5057fe54f68ff26624ef413bec9551";
+        "scripts/docker/entrypoint.sh" = "72deca2114af0490896763bf38f2ea239c556cc71ad53e4d939524d4555888c4";
       };
       recipe = lib.genAttrs (
         [ "Dockerfile" ]
