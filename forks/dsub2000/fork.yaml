@@ -1,0 +1,41 @@
+name: dsub2000
+repo: null                          # the DSub2000 checkout
+upstream:
+  remote: null                      # the remote for paroj/DSub2000
+  track:
+    branch: edge
+fork:
+  branch: working
+  # remote (host config): pushed after a successful build
+patches: git log --oneline origin/edge..working
+  # build(android): personal release builds under the fork's application ID
+  # feat: neutral cover art placeholder
+  # feat: no cover art in lists by default
+  # feat: quick filter in folder lists
+flake: .                            # nix develop <flake> -i --keep HOME, cwd the repo
+box:                                # shell commands, in order, in the workspace clone
+  fetch:                            # the only phase with a network route
+    # Downloads the Gradle distribution, then every dependency of every
+    # configuration, so the offline phases find them cached.
+    - ./gradlew -q -I "$FORK_DIR/resolve-all.gradle" resolveAll
+  verify:
+    # Upstream has instrumented tests only; they need an emulator. Compiling
+    # them keeps the test sources in step with the stack.
+    - ./gradlew --offline compileFlossDebugAndroidTestJavaWithJavac
+  build:
+    - >-
+      ./gradlew --offline assembleFlossRelease
+      -PbuildNumber=$BUILD_NUMBER
+      -PpersonalKeystore=$BOX_KEYSTORE
+      -PpersonalKeyAlias=box
+      -PpersonalKeyPasswordFile=$BOX_KEYSTORE_PASS
+  artifact: app/build/outputs/apk/floss/release/*-floss-release.apk
+deploy:
+  kind: fdroid
+  app_id: null                      # the applicationId the fork's release build uses
+  repo_dir: null                    # F-Droid repo directory (fdroid update, fdroid deploy)
+  keystore: null                    # release keystore
+  key_alias: null
+  key_pass_file: null
+  cert_sha256: null                 # the release certificate; the only signer allowed
+  keep: 3                           # APKs kept in repo/

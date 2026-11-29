@@ -34,6 +34,20 @@ forks:
       <<: *arch_repo
       aur: ssh://aur@aur.archlinux.org/<package>.git    # optional
 
+  dsub2000:
+    repo: ~/src/DSub2000
+    upstream:
+      remote: upstream      # the remote for paroj/DSub2000
+    fork:
+      remote: myfork        # optional
+    deploy:
+      app_id: com.example.dsub2000
+      repo_dir: ~/fdroid
+      keystore: ~/keys/apk-signing.p12
+      key_alias: release
+      key_pass_file: ~/keys/apk-signing.pass
+      cert_sha256: <sha256 of the signing certificate, as apksigner prints it>
+
   fluffychat:
     repo: ~/src/fluffychat
     fork:
