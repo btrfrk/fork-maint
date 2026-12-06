@@ -442,6 +442,117 @@ class NewBaseTest(unittest.TestCase):
         self.assertEqual(fork.lines, [f"base unchanged at v1.10 {self.rev('v1.10')[:10]}"])
 
 
+class PullTest(unittest.TestCase):
+    """Commits pushed to the fork remote from elsewhere."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        for name in ("STATE_ROOT", "LOG_DIR"):
+            self.addCleanup(setattr, fm, name, getattr(fm, name))
+        fm.STATE_ROOT, fm.LOG_DIR = root / "state", root / "logs"
+        self.repo, self.other = root / "repo", root / "other"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(root / "fork.git")],
+                       check=True)
+        subprocess.run(["git", "init", "-q", "-b", "main", str(self.repo)], check=True)
+        self.git(self.repo, "remote", "add", "mine", str(root / "fork.git"))
+        self.commit(self.repo, "base")
+        self.git(self.repo, "tag", "upstream")
+        self.commit(self.repo, "patch")
+        self.git(self.repo, "push", "-q", "mine", "main")
+        subprocess.run(["git", "clone", "-q", str(root / "fork.git"), str(self.other)], check=True)
+        fork_cfg = {"branch": "main", "remote": "mine"}
+        self.fork = fm.Fork("demo", {"repo": str(self.repo), "fork": fork_cfg},
+                            argparse.Namespace())
+
+    def git(self, repo, *args):
+        return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t",
+                               *args], capture_output=True, text=True, check=True).stdout.strip()
+
+    def commit(self, repo, name, content=None):
+        (repo / name).write_text(content or name)
+        self.git(repo, "add", name)
+        self.git(repo, "commit", "-q", "-m", name)
+
+    def push_from_other(self, name, content=None):
+        self.commit(self.other, name, content)
+        self.git(self.other, "push", "-q", "origin", "main")
+        self.git(self.repo, "fetch", "-q", "mine")
+
+    def subjects(self):
+        return self.git(self.repo, "log", "--format=%s", "main").split()
+
+    def rebase_onto_new_upstream(self):
+        """What a run does: the local branch moves, the remote keeps the old patches."""
+        self.git(self.repo, "checkout", "-q", "upstream")
+        self.commit(self.repo, "upstream2")
+        self.git(self.repo, "rebase", "-q", "--onto", "HEAD", "upstream", "main")
+
+    def test_nothing_new(self):
+        self.rebase_onto_new_upstream()
+        tip = self.git(self.repo, "rev-parse", "main")
+        self.assertFalse(self.fork.pull())
+        self.assertEqual(self.git(self.repo, "rev-parse", "main"), tip)
+
+    def test_fast_forward_keeps_the_commits(self):
+        self.push_from_other("remote1")
+        self.assertTrue(self.fork.pull())
+        self.assertEqual(self.git(self.repo, "rev-parse", "main"),
+                         self.git(self.repo, "rev-parse", "mine/main"))
+        self.assertEqual(self.fork.lines, ["pulled 1 commits from mine/main"])
+
+    def test_new_commits_go_on_top_of_a_rebased_branch(self):
+        self.push_from_other("remote1")
+        self.rebase_onto_new_upstream()
+        self.assertTrue(self.fork.pull())
+        self.assertEqual(self.subjects(), ["remote1", "patch", "upstream2", "base"])
+        self.assertEqual(self.git(self.repo, "branch", "--show-current"), "main")
+        self.assertFalse(self.fork.pull())
+
+    def test_push_after_replay(self):
+        self.push_from_other("remote1")
+        self.rebase_onto_new_upstream()
+        self.fork.args = argparse.Namespace(no_push=False)
+        self.fork.pull()
+        self.fork.publish()
+        self.assertEqual(self.git(self.other, "ls-remote", "origin", "main").split()[0],
+                         self.git(self.repo, "rev-parse", "main"))
+
+    def test_push_refuses_commits_after_the_pull(self):
+        self.rebase_onto_new_upstream()
+        self.fork.args = argparse.Namespace(no_push=False)
+        self.fork.pull()
+        self.push_from_other("remote1")
+        with self.assertRaisesRegex(fm.ForkError, "git push"):
+            self.fork.publish()
+
+    def test_stale_submodule_checkout_is_not_a_change(self):
+        sub = self.other
+        self.git(self.repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q",
+                 str(sub), "sub")
+        self.git(self.repo, "commit", "-q", "-m", "sub")
+        self.commit(sub, "newer")
+        self.git(self.repo / "sub", "-c", "protocol.file.allow=always", "pull", "-q")
+        self.assertIn("sub", self.git(self.repo, "status", "--porcelain"))
+        self.assertEqual(self.fork.uncommitted(), "")
+        self.commit(self.repo, "patch", "edited")
+        (self.repo / "patch").write_text("dirty")
+        self.assertEqual(self.fork.uncommitted(), "M patch")
+
+    def test_conflict_leaves_the_branch(self):
+        self.push_from_other("patch", "theirs")
+        self.git(self.repo, "checkout", "-q", "upstream")
+        self.commit(self.repo, "patch", "ours")
+        self.git(self.repo, "branch", "-f", "main")
+        self.git(self.repo, "checkout", "-q", "main")
+        tip = self.git(self.repo, "rev-parse", "main")
+        with self.assertRaisesRegex(fm.ForkError, "replaying 1 commits from mine/main"):
+            self.fork.pull()
+        self.assertEqual(self.git(self.repo, "rev-parse", "main"), tip)
+        self.assertEqual(self.git(self.repo, "branch", "--show-current"), "main")
+
+
 class SrcinfoTest(unittest.TestCase):
     SRCINFO = textwrap.dedent("""\
         pkgbase = demo

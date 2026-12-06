@@ -16,8 +16,9 @@ are processed one at a time; a failure in one never stops the others. The
 run writes one log per step and a report to
 $XDG_STATE_HOME/fork-maintenance/<date>/.
 
-Per fork: fetch upstream and inputs, stop if nothing moved past the
-fork-deployed tag, back the branch up, rebase it, generate the devShell
+Per fork: fetch upstream, inputs and the fork remote, replay commits pushed
+to the fork remote from elsewhere onto the branch, stop if nothing moved past
+the fork-deployed tag, back the branch up, rebase it, generate the devShell
 environment on the host, create or update the fork's Arch root, run the
 prepare, verify and build steps inside a bwrap box, push the fork remote,
 then sign and deploy on the host.
@@ -314,6 +315,7 @@ class Fork:
         self.lines = []  # report detail lines
         self.old_base = self.new_base_rev = self.base_ref = None
         self.backup = None
+        self.remote_tip = None  # the fork remote's branch as pull() found it
         self.attention = []
         self.status = "blocked"
         for d in (self.state, self.box_home, self.out, LOG_DIR):
@@ -331,6 +333,9 @@ class Fork:
         up = self.cfg["upstream"]
         log = self.log("fetch")
         run(["git", "fetch", "--prune", up["remote"]], cwd=self.repo, log=log)
+        remote = self.cfg["fork"].get("remote")
+        if remote:
+            run(["git", "fetch", "--prune", remote], cwd=self.repo, log=log)
         for path in (self.cfg.get("inputs") or {}).values():
             if (Path(path) / ".git").exists():
                 run(["git", "fetch", "--prune"], cwd=path, log=log, check=False)
@@ -338,9 +343,63 @@ class Fork:
         if root:
             run(["git", "fetch", "--prune"], cwd=root, log=log, check=False)
 
+    def uncommitted(self):
+        """Uncommitted changes to tracked files.
+
+        Submodules are left out, as `git rebase` leaves them out: a rebase
+        moves their recorded commits without updating their checkouts.
+        """
+        return git_out(self.repo, "status", "--porcelain", "--untracked-files=no",
+                       "--ignore-submodules")
+
     def tag_rev(self, tag):
         proc = git(self.repo, "rev-parse", "-q", "--verify", f"{tag}^{{commit}}", check=False)
         return proc.stdout.strip() if proc.returncode == 0 else None
+
+    def pull(self):
+        """Replay commits pushed to the fork remote from elsewhere onto the branch.
+
+        Only commits the branch never held, nor an earlier pull replayed, are
+        replayed: after an upstream rebase the remote still has the pre-rebase
+        patches, which `git pull --rebase` would put back under the branch.
+        Returns whether the branch moved.
+        """
+        remote = self.cfg["fork"].get("remote")
+        ref = f"refs/remotes/{remote}/{self.branch}"
+        if not remote:
+            return False
+        proc = git(self.repo, "rev-parse", "-q", "--verify", ref, check=False)
+        self.remote_tip = proc.stdout.strip()
+        if not self.remote_tip:
+            return False
+        held = git_out(self.repo, "reflog", "--format=^%H", f"refs/heads/{self.branch}")
+        pulled = self.tag_rev("fork-pulled")
+        if pulled:
+            held += f"\n^{pulled}"
+        new = run(["git", "-C", str(self.repo), "rev-list", "--boundary", ref, f"^{self.branch}",
+                   "--stdin"], input=held).stdout.split()
+        if not new:
+            return False
+        boundary = [c[1:] for c in new if c.startswith("-")]
+        count = len(new) - len(boundary)
+        where = f"{remote}/{self.branch}"
+        if len(boundary) != 1:
+            raise ForkError(f"{where}: {count} new commits do not form one line on top of "
+                            f"{self.branch}; integrate them by hand")
+        if self.uncommitted():
+            raise ForkError(f"{self.repo} has uncommitted changes")
+        log = self.log("rebase")
+        proc = run(["git", "rebase", "--onto", self.branch, boundary[0], ref],
+                   cwd=self.repo, log=log, check=False)
+        if proc.returncode != 0:
+            git(self.repo, "rebase", "--abort", check=False)
+            git(self.repo, "checkout", "--quiet", self.branch)
+            raise ForkError(f"replaying {count} commits from {where} onto {self.branch} "
+                            f"conflicts, see {log.name}; integrate them by hand")
+        git(self.repo, "checkout", "--quiet", "-B", self.branch)
+        git(self.repo, "tag", "-f", "fork-pulled", ref)
+        self.note(f"pulled {count} commits from {where}")
+        return True
 
     def new_base(self):
         up = self.cfg["upstream"]
@@ -361,6 +420,8 @@ class Fork:
     def rebase(self):
         ref, new_base = self.new_base()
         tip = git_out(self.repo, "rev-parse", self.branch)
+        if self.pull():
+            tip = git_out(self.repo, "rev-parse", self.branch)
         cur_base = git_out(self.repo, "merge-base", new_base, self.branch)
         built = self.tag_rev("fork-built")
         deployed = self.tag_rev("fork-deployed")
@@ -374,7 +435,7 @@ class Fork:
                 and not self.args.force):
             self.status = "up to date"
             return False
-        if git_out(self.repo, "status", "--porcelain", "--untracked-files=no"):
+        if self.uncommitted():
             raise ForkError(f"{self.repo} has uncommitted changes")
         if new_base == cur_base:
             if self.old_base == new_base:
@@ -634,7 +695,9 @@ class Fork:
             self.note(f"--no-push; {remote}/{self.branch} not pushed")
             return
         run(
-            ["git", "push", "--force-with-lease", remote, self.branch],
+            # The remote may only be where pull() integrated it from.
+            ["git", "push", f"--force-with-lease={self.branch}:{self.remote_tip or ''}",
+             remote, self.branch],
             cwd=self.repo, log=self.log("publish"),
         )
         self.note(f"pushed {remote}/{self.branch}")
@@ -925,7 +988,7 @@ class Fork:
             except FileNotFoundError:
                 outcome = "aisan not found"
         after = git_out(self.repo, "rev-parse", self.branch)
-        dirty = bool(git_out(self.repo, "status", "--porcelain", "--untracked-files=no"))
+        dirty = bool(self.uncommitted())
         if before == after:
             change = "no commit"
         else:

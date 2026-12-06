@@ -127,7 +127,8 @@ time. A failure in one never stops the others. `--force` runs a fork
 even when nothing moved, `--no-push` skips pushing the branch and the
 AUR, `--no-deploy` stops after signing.
 
-Per fork: fetch upstream and inputs; stop if the base did not move and
+Per fork: fetch upstream, inputs and the fork remote; replay commits
+pushed to the fork remote from elsewhere onto the branch; stop if the base did not move and
 the branch tip is built (and deployed, for `fdroid`); back the branch up
 as `backup/<branch>-<date>`; rebase it; realize the devShell; run the
 box phases in a clone of the fork repo; push; sign and deploy on the
@@ -203,7 +204,9 @@ Output goes to `$XDG_STATE_HOME/fork-maintenance/<date>/`: one log per
 step, `report.md`, and per fork `<fork>.json` (status, failing step,
 paths) and `<fork>-config.yaml` (the merged config). Tags in the fork
 repo: `fork-built` after a successful build, `fork-deployed` after an
-automatic deploy. A rebase conflict is aborted and reported; the branch
+automatic deploy, `fork-pulled` at the fork remote's last replayed tip.
+The push is leased on the fork remote's tip as fetched, so commits pushed
+there during the run are never overwritten. A rebase conflict is aborted and reported; the branch
 is left as it was. A fork without `box:` or `nix:` is reported as not automated.
 
 ## The agent on failure
