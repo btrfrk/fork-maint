@@ -8,3 +8,7 @@ Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 TimeoutStartSec=4h
 Nice=10
 IOSchedulingClass=idle
+# The host has no swap: throttle above 8G and OOM-kill within this unit at
+# 10G, leaving ~5G of the 15G for everything else.
+MemoryHigh=8G
+MemoryMax=10G
