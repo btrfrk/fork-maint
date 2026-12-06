@@ -38,11 +38,15 @@ pkgver() {
 
 build() {
   : "${_pkgsrc:?set AZAHAR_SRC to the azahar checkout}"
+  # -include climits: teakra's jit_x64.h uses CHAR_BIT without including
+  # <climits>, which libstdc++ 16 no longer pulls in transitively. It is set
+  # here rather than through CXXFLAGS, which cmake reads only on the first
+  # configure of the persistent build tree.
   cmake -S "$_pkgsrc" -B build -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX=/usr \
     -DCMAKE_C_FLAGS_RELEASE=-DNDEBUG \
-    -DCMAKE_CXX_FLAGS_RELEASE=-DNDEBUG \
+    -DCMAKE_CXX_FLAGS_RELEASE='-DNDEBUG -include climits' \
     -DCITRA_USE_PRECOMPILED_HEADERS=OFF \
     -DCITRA_WARNINGS_AS_ERRORS=OFF \
     -DENABLE_QT_TRANSLATION=ON \
