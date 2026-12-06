@@ -53,7 +53,9 @@ build() {
     -DENABLE_TESTS=OFF \
     -DENABLE_LTO=OFF \
     -Wno-dev
-  cmake --build build
+  # Ninja ignores MAKEFLAGS and runs nproc+2 jobs; at ~600M per cc1plus that
+  # exhausted the 15G host (2026-12-06), so cap it.
+  cmake --build build --parallel "${AZAHAR_JOBS:-4}"
 }
 
 package() {
